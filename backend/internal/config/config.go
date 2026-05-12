@@ -93,6 +93,14 @@ type Config struct {
 	Gemini                  GeminiConfig                  `mapstructure:"gemini"`
 	Update                  UpdateConfig                  `mapstructure:"update"`
 	Idempotency             IdempotencyConfig             `mapstructure:"idempotency"`
+	RealUserResolver        RealUserResolverConfig        `mapstructure:"real_user_resolver"`
+}
+
+type RealUserResolverConfig struct {
+	Enabled             bool   `mapstructure:"enabled"`
+	EmailDomain         string `mapstructure:"email_domain"`
+	DefaultConcurrency  int    `mapstructure:"default_concurrency"`
+	SubscriptionGroupID int64  `mapstructure:"subscription_group_id"`
 }
 
 type LogConfig struct {

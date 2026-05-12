@@ -274,6 +274,17 @@ func GetSubscriptionFromContext(c *gin.Context) (*service.UserSubscription, bool
 	return subscription, ok
 }
 
+// GetAuthenticatedAPIKeyFromContext returns the original API key before real-user billing override.
+// Falls back to the current ContextKeyAPIKey if no override occurred.
+func GetAuthenticatedAPIKeyFromContext(c *gin.Context) (*service.APIKey, bool) {
+	if value, exists := c.Get(string(ContextKeyAuthenticatedAPIKey)); exists {
+		if apiKey, ok := value.(*service.APIKey); ok {
+			return apiKey, true
+		}
+	}
+	return GetAPIKeyFromContext(c)
+}
+
 func setGroupContext(c *gin.Context, group *service.Group) {
 	if !service.IsGroupContextValid(group) {
 		return
