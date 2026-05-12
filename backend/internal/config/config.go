@@ -1975,6 +1975,12 @@ func setDefaults() {
 	viper.SetDefault("subscription_maintenance.worker_count", 2)
 	viper.SetDefault("subscription_maintenance.queue_size", 1024)
 
+	// Real User Resolver (X-Real-User-Id → sub2api user for per-user billing)
+	viper.SetDefault("real_user_resolver.enabled", false)
+	viper.SetDefault("real_user_resolver.email_domain", "happyelements.com")
+	viper.SetDefault("real_user_resolver.default_concurrency", 5)
+	viper.SetDefault("real_user_resolver.subscription_group_id", int64(0))
+
 }
 
 func (c *Config) Validate() error {
