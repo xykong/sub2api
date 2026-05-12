@@ -267,9 +267,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	// 计算粘性会话hash
 	parsedReq.SessionContext = &service.SessionContext{
-		ClientIP:  ip.GetClientIP(c),
-		UserAgent: c.GetHeader("User-Agent"),
-		APIKeyID:  apiKey.ID,
+		ClientIP:   ip.GetClientIP(c),
+		UserAgent:  c.GetHeader("User-Agent"),
+		APIKeyID:   apiKey.ID,
+		RealUserID: c.GetHeader("X-Real-User-Id"),
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
@@ -587,7 +588,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Bool("has_bound_session", hasBoundSession),
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			effectiveMetadataUserID := parsedReq.MetadataUserID
+		if effectiveMetadataUserID == "" && parsedReq.SessionContext != nil {
+			effectiveMetadataUserID = parsedReq.SessionContext.RealUserID
+		}
+		selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, effectiveMetadataUserID, subject.UserID)
 			if err != nil {
 				if len(fs.FailedAccountIDs) == 0 {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -1746,9 +1751,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 
 	// 计算粘性会话 hash
 	parsedReq.SessionContext = &service.SessionContext{
-		ClientIP:  ip.GetClientIP(c),
-		UserAgent: c.GetHeader("User-Agent"),
-		APIKeyID:  apiKey.ID,
+		ClientIP:   ip.GetClientIP(c),
+		UserAgent:  c.GetHeader("User-Agent"),
+		APIKeyID:   apiKey.ID,
+		RealUserID: c.GetHeader("X-Real-User-Id"),
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 

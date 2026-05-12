@@ -727,7 +727,12 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 		return ""
 	}
 
-	// 1. 最高优先级：从 metadata.user_id 提取 session_xxx
+	// 0. 最高优先级：上游网关透传的 X-Real-User-Id（如 animal-gateway）
+	if parsed.SessionContext != nil && parsed.SessionContext.RealUserID != "" {
+		return "real-user:" + parsed.SessionContext.RealUserID
+	}
+
+	// 1. 从 metadata.user_id 提取 session_xxx
 	if parsed.MetadataUserID != "" {
 		uid := ParseMetadataUserID(parsed.MetadataUserID)
 		if uid != nil && uid.SessionID != "" {
