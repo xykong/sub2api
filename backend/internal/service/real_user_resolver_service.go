@@ -113,7 +113,7 @@ func (s *RealUserResolverService) provisionUser(ctx context.Context, uniqueID, e
 		PasswordHash: string(dummyHash),
 		Role:         RoleUser,
 		Status:       StatusActive,
-		Balance:      999999,
+		Balance:      1000000,
 		Concurrency:  concurrency,
 		SignupSource:  "email",
 	}
