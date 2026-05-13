@@ -1116,3 +1116,18 @@ update:
   # Leave empty for direct connection (recommended for overseas servers)
   # 留空表示直连（适用于海外服务器）
   proxy_url: ""
+
+# =============================================================================
+# Real User Resolver (Per-User Billing via X-Real-User-Id)
+# =============================================================================
+real_user_resolver:
+  enabled: false
+  email_domain: "happyelements.com"
+  default_concurrency: 5
+  subscription_group_id: 0
+  authentik:
+    enabled: false
+    base_url: "https://auth.kxxxl.com"
+    token_url: "https://auth.kxxxl.com/application/o/token/"
+    client_id: "sub2api"
+    client_secret: ""

@@ -97,10 +97,19 @@ type Config struct {
 }
 
 type RealUserResolverConfig struct {
-	Enabled             bool   `mapstructure:"enabled"`
-	EmailDomain         string `mapstructure:"email_domain"`
-	DefaultConcurrency  int    `mapstructure:"default_concurrency"`
-	SubscriptionGroupID int64  `mapstructure:"subscription_group_id"`
+	Enabled             bool                        `mapstructure:"enabled"`
+	EmailDomain         string                      `mapstructure:"email_domain"`
+	DefaultConcurrency  int                         `mapstructure:"default_concurrency"`
+	SubscriptionGroupID int64                       `mapstructure:"subscription_group_id"`
+	Authentik           RealUserResolverAuthentikCfg `mapstructure:"authentik"`
+}
+
+type RealUserResolverAuthentikCfg struct {
+	Enabled      bool   `mapstructure:"enabled"`
+	BaseURL      string `mapstructure:"base_url"`
+	TokenURL     string `mapstructure:"token_url"`
+	ClientID     string `mapstructure:"client_id"`
+	ClientSecret string `mapstructure:"client_secret"`
 }
 
 type LogConfig struct {
@@ -1980,6 +1989,11 @@ func setDefaults() {
 	viper.SetDefault("real_user_resolver.email_domain", "happyelements.com")
 	viper.SetDefault("real_user_resolver.default_concurrency", 5)
 	viper.SetDefault("real_user_resolver.subscription_group_id", int64(0))
+	viper.SetDefault("real_user_resolver.authentik.enabled", false)
+	viper.SetDefault("real_user_resolver.authentik.base_url", "")
+	viper.SetDefault("real_user_resolver.authentik.token_url", "")
+	viper.SetDefault("real_user_resolver.authentik.client_id", "")
+	viper.SetDefault("real_user_resolver.authentik.client_secret", "")
 
 }
 

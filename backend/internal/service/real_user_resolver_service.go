@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -25,10 +26,11 @@ type RealUserResolverCache interface {
 }
 
 type RealUserResolverService struct {
-	userRepo    realUserResolverUserRepo
-	cache       RealUserResolverCache
-	subAssigner realUserSubscriptionAssigner
-	cfg         RealUserResolverConfig
+	userRepo          realUserResolverUserRepo
+	cache             RealUserResolverCache
+	subAssigner       realUserSubscriptionAssigner
+	authentikProvider AuthentikUserInfoProvider
+	cfg               RealUserResolverConfig
 }
 
 type realUserResolverUserRepo interface {
@@ -45,13 +47,15 @@ func NewRealUserResolverService(
 	userRepo realUserResolverUserRepo,
 	cache RealUserResolverCache,
 	subAssigner realUserSubscriptionAssigner,
+	authentikProvider AuthentikUserInfoProvider,
 	cfg RealUserResolverConfig,
 ) *RealUserResolverService {
 	return &RealUserResolverService{
-		userRepo:    userRepo,
-		cache:       cache,
-		subAssigner: subAssigner,
-		cfg:         cfg,
+		userRepo:          userRepo,
+		cache:             cache,
+		subAssigner:       subAssigner,
+		authentikProvider: authentikProvider,
+		cfg:               cfg,
 	}
 }
 
@@ -74,15 +78,38 @@ func (s *RealUserResolverService) ResolveUser(ctx context.Context, uniqueID stri
 		}
 	}
 
-	email := uniqueID + "@" + s.cfg.EmailDomain
-	user, err := s.userRepo.GetByEmail(ctx, email)
-	if err != nil {
-		user, err = s.provisionUser(ctx, uniqueID, email)
-		if err != nil {
-			return nil, fmt.Errorf("provision user %q: %w", uniqueID, err)
+	// When Authentik is enabled, require the user to exist in Authentik.
+	// Without a valid Authentik record we reject the request outright.
+	authentikInfo := s.lookupAuthentikInfo(ctx, uniqueID)
+
+	if s.authentikProvider != nil && authentikInfo == nil {
+		return nil, fmt.Errorf("user %q not found in Authentik SSO — login to SSO first", uniqueID)
+	}
+
+	if authentikInfo != nil && authentikInfo.Email != "" {
+		if user, err := s.userRepo.GetByEmail(ctx, authentikInfo.Email); err == nil {
+			return s.cacheAndReturn(ctx, cacheKey, user)
 		}
 	}
 
+	fallbackEmail := uniqueID + "@" + s.cfg.EmailDomain
+	if user, err := s.userRepo.GetByEmail(ctx, fallbackEmail); err == nil {
+		return s.cacheAndReturn(ctx, cacheKey, user)
+	}
+
+	if s.authentikProvider != nil && (authentikInfo == nil || authentikInfo.Email == "") {
+		return nil, fmt.Errorf("user %q has no email in Authentik SSO", uniqueID)
+	}
+
+	user, err := s.provisionUser(ctx, uniqueID, authentikInfo)
+	if err != nil {
+		return nil, fmt.Errorf("provision user %q: %w", uniqueID, err)
+	}
+
+	return s.cacheAndReturn(ctx, cacheKey, user)
+}
+
+func (s *RealUserResolverService) cacheAndReturn(ctx context.Context, cacheKey string, user *User) (*User, error) {
 	if s.cfg.SubscriptionGroupID > 0 && s.subAssigner != nil {
 		_, _, _ = s.subAssigner.AssignOrExtendSubscription(ctx, &AssignSubscriptionInput{
 			UserID:       user.ID,
@@ -99,17 +126,41 @@ func (s *RealUserResolverService) ResolveUser(ctx context.Context, uniqueID stri
 	return user, nil
 }
 
-func (s *RealUserResolverService) provisionUser(ctx context.Context, uniqueID, email string) (*User, error) {
+func (s *RealUserResolverService) lookupAuthentikInfo(ctx context.Context, uniqueID string) *AuthentikUserInfo {
+	if s.authentikProvider == nil {
+		return nil
+	}
+	info, err := s.authentikProvider.GetUserByUniqueID(ctx, uniqueID)
+	if err != nil {
+		log.Printf("[RealUserResolver] authentik lookup failed for %q: %v", uniqueID, err)
+		return nil
+	}
+	return info
+}
+
+func (s *RealUserResolverService) provisionUser(ctx context.Context, uniqueID string, authentikInfo *AuthentikUserInfo) (*User, error) {
 	concurrency := s.cfg.DefaultConcurrency
 	if concurrency <= 0 {
 		concurrency = 5
+	}
+
+	email := uniqueID + "@" + s.cfg.EmailDomain
+	username := uniqueID
+
+	if authentikInfo != nil {
+		if authentikInfo.Email != "" {
+			email = authentikInfo.Email
+		}
+		if authentikInfo.DisplayName != "" {
+			username = authentikInfo.DisplayName
+		}
 	}
 
 	dummyHash, _ := bcrypt.GenerateFromPassword([]byte("!disabled-sso-"+uniqueID), bcrypt.MinCost)
 
 	user := &User{
 		Email:        email,
-		Username:     uniqueID,
+		Username:     username,
 		PasswordHash: string(dummyHash),
 		Role:         RoleUser,
 		Status:       StatusActive,

@@ -115,10 +115,20 @@ func registerRoutes(
 	var realUserResolver middleware2.RealUserResolver
 	if cfg.RealUserResolver.Enabled && redisClient != nil {
 		resolverCache := service.NewRealUserResolverRedisCache(redisClient)
+		var authentikProvider service.AuthentikUserInfoProvider
+		if cfg.RealUserResolver.Authentik.Enabled {
+			authentikProvider = service.NewAuthentikUserInfoProvider(service.AuthentikUserInfoProviderConfig{
+				BaseURL:      cfg.RealUserResolver.Authentik.BaseURL,
+				TokenURL:     cfg.RealUserResolver.Authentik.TokenURL,
+				ClientID:     cfg.RealUserResolver.Authentik.ClientID,
+				ClientSecret: cfg.RealUserResolver.Authentik.ClientSecret,
+			})
+		}
 		realUserResolver = service.NewRealUserResolverService(
 			userRepo,
 			resolverCache,
 			subscriptionService,
+			authentikProvider,
 			service.RealUserResolverConfig{
 				EmailDomain:         cfg.RealUserResolver.EmailDomain,
 				DefaultConcurrency:  cfg.RealUserResolver.DefaultConcurrency,

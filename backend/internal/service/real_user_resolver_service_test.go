@@ -93,14 +93,29 @@ func (r *stubRedisForResolver) Set(_ context.Context, key, value string) error {
 	return nil
 }
 
+type stubAuthentikProvider struct {
+	users map[string]*AuthentikUserInfo
+	err   error
+}
+
+func (s *stubAuthentikProvider) GetUserByUniqueID(_ context.Context, uniqueID string) (*AuthentikUserInfo, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if info, ok := s.users[uniqueID]; ok {
+		return info, nil
+	}
+	return nil, nil
+}
+
 func TestRealUserResolverService_ResolveUser_NewUser(t *testing.T) {
 	repo := &stubUserRepoForResolver{users: make(map[string]*User)}
 	cache := &stubRedisForResolver{store: make(map[string]string)}
 	subAssigner := &stubSubscriptionAssigner{}
 
-	svc := NewRealUserResolverService(repo, cache, subAssigner, RealUserResolverConfig{
-		EmailDomain:        "happyelements.com",
-		DefaultConcurrency: 5,
+	svc := NewRealUserResolverService(repo, cache, subAssigner, nil, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
 		SubscriptionGroupID: 42,
 	})
 
@@ -122,6 +137,107 @@ func TestRealUserResolverService_ResolveUser_NewUser(t *testing.T) {
 	assert.NotEmpty(t, cached)
 }
 
+func TestRealUserResolverService_ResolveUser_NewUser_WithAuthentik(t *testing.T) {
+	repo := &stubUserRepoForResolver{users: make(map[string]*User)}
+	cache := &stubRedisForResolver{store: make(map[string]string)}
+	subAssigner := &stubSubscriptionAssigner{}
+	authentik := &stubAuthentikProvider{
+		users: map[string]*AuthentikUserInfo{
+			"C202487": {
+				Email:       "xiangyi.kong@happyelements.com",
+				DisplayName: "孔祥一",
+				Username:    "xiangyi.kong",
+				UniqueID:    "C202487",
+			},
+		},
+	}
+
+	svc := NewRealUserResolverService(repo, cache, subAssigner, authentik, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
+		SubscriptionGroupID: 42,
+	})
+
+	user, err := svc.ResolveUser(context.Background(), "C202487")
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	assert.Equal(t, "xiangyi.kong@happyelements.com", user.Email)
+	assert.Equal(t, "孔祥一", user.Username)
+	assert.Equal(t, RoleUser, user.Role)
+	assert.Equal(t, StatusActive, user.Status)
+}
+
+func TestRealUserResolverService_ResolveUser_AuthentikEnabled_UserNotFound_Rejected(t *testing.T) {
+	repo := &stubUserRepoForResolver{users: make(map[string]*User)}
+	cache := &stubRedisForResolver{store: make(map[string]string)}
+	subAssigner := &stubSubscriptionAssigner{}
+	authentik := &stubAuthentikProvider{
+		users: map[string]*AuthentikUserInfo{},
+	}
+
+	svc := NewRealUserResolverService(repo, cache, subAssigner, authentik, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
+		SubscriptionGroupID: 42,
+	})
+
+	_, err := svc.ResolveUser(context.Background(), "C999999")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not found in Authentik")
+	assert.Equal(t, 0, repo.createCalls)
+}
+
+func TestRealUserResolverService_ResolveUser_AuthentikEnabled_LookupError_Rejected(t *testing.T) {
+	repo := &stubUserRepoForResolver{users: make(map[string]*User)}
+	cache := &stubRedisForResolver{store: make(map[string]string)}
+	subAssigner := &stubSubscriptionAssigner{}
+	authentik := &stubAuthentikProvider{
+		err: errors.New("authentik unreachable"),
+	}
+
+	svc := NewRealUserResolverService(repo, cache, subAssigner, authentik, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
+		SubscriptionGroupID: 42,
+	})
+
+	_, err := svc.ResolveUser(context.Background(), "C999999")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not found in Authentik")
+	assert.Equal(t, 0, repo.createCalls)
+}
+
+func TestRealUserResolverService_ResolveUser_ExistingUser_ByRealEmail(t *testing.T) {
+	existingUser := &User{
+		ID: 99, Email: "xiangyi.kong@happyelements.com", Username: "孔祥一",
+		Role: RoleUser, Status: StatusActive, Concurrency: 10,
+	}
+	repo := &stubUserRepoForResolver{users: map[string]*User{existingUser.Email: existingUser}}
+	cache := &stubRedisForResolver{store: make(map[string]string)}
+	subAssigner := &stubSubscriptionAssigner{}
+	authentik := &stubAuthentikProvider{
+		users: map[string]*AuthentikUserInfo{
+			"C202487": {
+				Email:       "xiangyi.kong@happyelements.com",
+				DisplayName: "孔祥一",
+				UniqueID:    "C202487",
+			},
+		},
+	}
+
+	svc := NewRealUserResolverService(repo, cache, subAssigner, authentik, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
+		SubscriptionGroupID: 42,
+	})
+
+	user, err := svc.ResolveUser(context.Background(), "C202487")
+	require.NoError(t, err)
+	assert.Equal(t, int64(99), user.ID)
+	assert.Equal(t, "xiangyi.kong@happyelements.com", user.Email)
+	assert.Equal(t, 0, repo.createCalls)
+}
+
 func TestRealUserResolverService_ResolveUser_ExistingUser(t *testing.T) {
 	existingUser := &User{
 		ID: 99, Email: "bob@happyelements.com", Username: "bob",
@@ -131,9 +247,9 @@ func TestRealUserResolverService_ResolveUser_ExistingUser(t *testing.T) {
 	cache := &stubRedisForResolver{store: make(map[string]string)}
 	subAssigner := &stubSubscriptionAssigner{}
 
-	svc := NewRealUserResolverService(repo, cache, subAssigner, RealUserResolverConfig{
-		EmailDomain:        "happyelements.com",
-		DefaultConcurrency: 5,
+	svc := NewRealUserResolverService(repo, cache, subAssigner, nil, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
 		SubscriptionGroupID: 42,
 	})
 
@@ -155,9 +271,9 @@ func TestRealUserResolverService_ResolveUser_CachedHit(t *testing.T) {
 	cache := &stubRedisForResolver{store: map[string]string{"sso:user:carol": "77"}}
 	subAssigner := &stubSubscriptionAssigner{}
 
-	svc := NewRealUserResolverService(repo, cache, subAssigner, RealUserResolverConfig{
-		EmailDomain:        "happyelements.com",
-		DefaultConcurrency: 5,
+	svc := NewRealUserResolverService(repo, cache, subAssigner, nil, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
 		SubscriptionGroupID: 42,
 	})
 
@@ -170,7 +286,7 @@ func TestRealUserResolverService_ResolveUser_CachedHit(t *testing.T) {
 }
 
 func TestRealUserResolverService_ResolveUser_EmptyUniqueID(t *testing.T) {
-	svc := NewRealUserResolverService(nil, nil, nil, RealUserResolverConfig{})
+	svc := NewRealUserResolverService(nil, nil, nil, nil, RealUserResolverConfig{})
 
 	_, err := svc.ResolveUser(context.Background(), "")
 	require.Error(t, err)
@@ -189,9 +305,9 @@ func TestRealUserResolverService_ResolveUser_CreateFailsDuplicateKey(t *testing.
 	cache := &stubRedisForResolver{store: make(map[string]string)}
 	subAssigner := &stubSubscriptionAssigner{}
 
-	svc := NewRealUserResolverService(repo, cache, subAssigner, RealUserResolverConfig{
-		EmailDomain:        "happyelements.com",
-		DefaultConcurrency: 5,
+	svc := NewRealUserResolverService(repo, cache, subAssigner, nil, RealUserResolverConfig{
+		EmailDomain:         "happyelements.com",
+		DefaultConcurrency:  5,
 		SubscriptionGroupID: 42,
 	})
 
@@ -209,7 +325,7 @@ func TestRealUserResolverService_NoSubscriptionGroupID(t *testing.T) {
 	cache := &stubRedisForResolver{store: make(map[string]string)}
 	subAssigner := &stubSubscriptionAssigner{}
 
-	svc := NewRealUserResolverService(repo, cache, subAssigner, RealUserResolverConfig{
+	svc := NewRealUserResolverService(repo, cache, subAssigner, nil, RealUserResolverConfig{
 		EmailDomain:         "happyelements.com",
 		DefaultConcurrency:  5,
 		SubscriptionGroupID: 0,
