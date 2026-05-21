@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -61,6 +62,9 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	promptCacheKey string,
 	defaultMappedModel string,
 ) (*OpenAIForwardResult, error) {
+	ctx, forwardSpan := observability.Tracer().Start(ctx, "sub2api.openai.forward")
+	defer forwardSpan.End()
+
 	// 入口分流：APIKey 账号 + 强制或已探测确认上游不支持 Responses，走 CC 直转。
 	// 自动模式下标记缺失（未探测）按"现状即证据"原则继续走下方原 Responses 转换路径。
 	if account.Type == AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
@@ -222,8 +226,13 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	if account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	upstreamStart := time.Now()
+	providerCtx, providerSpan := observability.Tracer().Start(upstreamReq.Context(), "sub2api.provider.call")
+	upstreamReq = upstreamReq.WithContext(providerCtx)
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
+		providerSpan.RecordError(err)
+		providerSpan.End()
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
 		setOpsUpstreamError(c, 0, safeErr, "")
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -241,6 +250,13 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
+		providerSpan.SetAttributes(observability.ProviderAttributes(observability.ProviderCallAttributes{
+			Provider:       account.Platform,
+			Model:          upstreamModel,
+			Operation:      openAIOperationName(clientStream),
+			TotalLatencyMS: int(time.Since(upstreamStart).Milliseconds()),
+		})...)
+		providerSpan.End()
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -285,7 +301,6 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		}
 		return s.handleChatCompletionsErrorResponse(resp, c, account, billingModel)
 	}
-
 	// 9. Handle normal response
 	var result *OpenAIForwardResult
 	var handleErr error
@@ -294,6 +309,27 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	} else {
 		result, handleErr = s.handleChatBufferedStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
 	}
+	usage := OpenAIUsage{}
+	firstTokenLatencyMS := 0
+	if result != nil {
+		usage = result.Usage
+		if result.FirstTokenMs != nil {
+			firstTokenLatencyMS = *result.FirstTokenMs
+		}
+	}
+	if handleErr != nil {
+		providerSpan.RecordError(handleErr)
+	}
+	providerSpan.SetAttributes(observability.ProviderAttributes(observability.ProviderCallAttributes{
+		Provider:            account.Platform,
+		Model:               upstreamModel,
+		Operation:           openAIOperationName(clientStream),
+		InputTokens:         usage.InputTokens,
+		OutputTokens:        usage.OutputTokens,
+		FirstTokenLatencyMS: firstTokenLatencyMS,
+		TotalLatencyMS:      int(time.Since(upstreamStart).Milliseconds()),
+	})...)
+	providerSpan.End()
 
 	// Propagate ServiceTier and ReasoningEffort to result for billing
 	if handleErr == nil && result != nil {

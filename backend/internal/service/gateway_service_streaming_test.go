@@ -11,6 +11,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type upstreamContextTestKey string
@@ -62,4 +63,21 @@ func TestDetachUpstreamContextIgnoresClientCancel(t *testing.T) {
 
 	require.NoError(t, upstreamCtx.Err())
 	require.Equal(t, "test-value", upstreamCtx.Value(upstreamContextTestKey("test-key")))
+}
+
+func TestDetachUpstreamContextPreservesActiveSpan(t *testing.T) {
+	traceID := trace.TraceID{0xfe, 0xed, 0xfa, 0xce, 0xca, 0xfe, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xce, 0x02}
+	spanID := trace.SpanID{0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0x12, 0x35}
+	spanContext := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID,
+		SpanID:  spanID,
+		Remote:  true,
+	})
+	parent := trace.ContextWithRemoteSpanContext(context.Background(), spanContext)
+
+	upstreamCtx, release := detachUpstreamContext(parent)
+	defer release()
+
+	require.Equal(t, traceID, trace.SpanContextFromContext(upstreamCtx).TraceID())
+	require.Equal(t, spanID, trace.SpanContextFromContext(upstreamCtx).SpanID())
 }

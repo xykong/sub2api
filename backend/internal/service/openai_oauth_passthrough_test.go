@@ -19,6 +19,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func f64p(v float64) *float64 { return &v }
@@ -57,6 +61,110 @@ func (u *httpUpstreamRecorder) Do(req *http.Request, proxyURL string, accountID 
 
 func (u *httpUpstreamRecorder) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile) (*http.Response, error) {
 	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func TestOpenAIGatewayService_ForwardKeepsTraceContextForProviderSpan(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	originalProvider := otel.GetTracerProvider()
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(originalProvider)
+	})
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.5","stream":true}`))
+
+	traceID := trace.TraceID{0xfe, 0xed, 0xfa, 0xce, 0xca, 0xfe, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xce, 0x02}
+	spanID := trace.SpanID{0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0x12, 0x35}
+	spanContext := trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled, Remote: true})
+	ctx := trace.ContextWithRemoteSpanContext(context.Background(), spanContext)
+
+	upstream := &httpUpstreamRecorder{err: fmt.Errorf("stop before upstream response")}
+	svc := &OpenAIGatewayService{
+		cfg:          &config.Config{},
+		httpUpstream: upstream,
+	}
+	account := &Account{
+		ID:       1,
+		Type:     AccountTypeAPIKey,
+		Platform: PlatformOpenAI,
+		Credentials: map[string]any{
+			"api_key":  "sk-test",
+			"base_url": "https://api.openai.com",
+		},
+	}
+
+	_, err := svc.Forward(ctx, c, account, []byte(`{"model":"gpt-5.5","stream":true}`))
+
+	require.Error(t, err)
+	require.NotNil(t, upstream.lastReq)
+	require.Equal(t, traceID, trace.SpanContextFromContext(upstream.lastReq.Context()).TraceID())
+
+	spans := exporter.GetSpans()
+	spanByName := make(map[string]tracetest.SpanStubs, len(spans))
+	for _, span := range spans {
+		spanByName[span.Name] = append(spanByName[span.Name], span)
+	}
+	require.Len(t, spanByName["sub2api.openai.forward"], 1)
+	require.Len(t, spanByName["sub2api.provider.call"], 1)
+	require.Equal(t, traceID, spanByName["sub2api.openai.forward"][0].SpanContext.TraceID())
+	require.Equal(t, traceID, spanByName["sub2api.provider.call"][0].SpanContext.TraceID())
+}
+
+func TestOpenAIGatewayService_ForwardAsChatCompletionsCreatesProviderSpanInInboundTrace(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	originalProvider := otel.GetTracerProvider()
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+		otel.SetTracerProvider(originalProvider)
+	})
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5.5","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+
+	traceID := trace.TraceID{0xfe, 0xed, 0xfa, 0xce, 0xca, 0xfe, 0xbe, 0xef, 0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xce, 0x03}
+	spanID := trace.SpanID{0xab, 0xcd, 0xef, 0xab, 0xcd, 0xef, 0x12, 0x36}
+	spanContext := trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled, Remote: true})
+	ctx := trace.ContextWithRemoteSpanContext(context.Background(), spanContext)
+
+	upstream := &httpUpstreamRecorder{err: fmt.Errorf("stop before upstream response")}
+	svc := &OpenAIGatewayService{
+		cfg:          &config.Config{},
+		httpUpstream: upstream,
+	}
+	account := &Account{
+		ID:       1,
+		Type:     AccountTypeAPIKey,
+		Platform: PlatformOpenAI,
+		Credentials: map[string]any{
+			"api_key":  "sk-test",
+			"base_url": "https://api.openai.com",
+		},
+	}
+
+	_, err := svc.ForwardAsChatCompletions(ctx, c, account, []byte(`{"model":"gpt-5.5","stream":true,"messages":[{"role":"user","content":"hi"}]}`), "", "")
+
+	require.Error(t, err)
+	require.NotNil(t, upstream.lastReq)
+	require.Equal(t, traceID, trace.SpanContextFromContext(upstream.lastReq.Context()).TraceID())
+
+	spans := exporter.GetSpans()
+	spanByName := make(map[string]tracetest.SpanStubs, len(spans))
+	for _, span := range spans {
+		spanByName[span.Name] = append(spanByName[span.Name], span)
+	}
+	require.Len(t, spanByName["sub2api.openai.forward"], 1)
+	require.Len(t, spanByName["sub2api.provider.call"], 1)
+	require.Equal(t, traceID, spanByName["sub2api.openai.forward"][0].SpanContext.TraceID())
+	require.Equal(t, traceID, spanByName["sub2api.provider.call"][0].SpanContext.TraceID())
 }
 
 func TestOpenAIGatewayService_ResponsesUnknownModelDoesNotFallbackToGPT54(t *testing.T) {
