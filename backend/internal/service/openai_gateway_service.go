@@ -24,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -2370,6 +2371,8 @@ func (s *OpenAIGatewayService) handleFailoverSideEffects(ctx context.Context, re
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
 	startTime := time.Now()
+	ctx, forwardSpan := observability.Tracer().Start(ctx, "sub2api.openai.forward")
+	defer forwardSpan.End()
 
 	restrictionResult := s.detectCodexClientRestriction(c, account)
 	apiKeyID := getAPIKeyIDFromContext(c)
@@ -2389,6 +2392,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	requestView := newOpenAIRequestView(body)
 	reqModel, reqStream, promptCacheKey := requestView.Model, requestView.Stream, requestView.PromptCacheKey
 	originalModel := reqModel
+	forwardSpan.AddEvent("sub2api.request.parse")
+	forwardSpan.AddEvent("sub2api.account.select")
 
 	if account.Type == AccountTypeAPIKey && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
 		return s.forwardResponsesViaRawChatCompletions(ctx, c, account, body)
@@ -2981,9 +2986,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Send request
 		upstreamStart := time.Now()
+		providerCtx, providerSpan := observability.Tracer().Start(upstreamReq.Context(), "sub2api.provider.call")
+		upstreamReq = upstreamReq.WithContext(providerCtx)
 		resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
+			providerSpan.RecordError(err)
+			providerSpan.End()
 			// Transport-level failure (proxy/DNS/TCP/TLS — no HTTP response). Convert to
 			// a failover so the handler switches to a healthy account, and temporarily
 			// unschedule the account on durable faults (e.g. rejected proxy credentials).
@@ -2992,6 +3001,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 		// Handle error response
 		if resp.StatusCode >= 400 {
+			providerSpan.SetAttributes(observability.ProviderAttributes(observability.ProviderCallAttributes{
+				Provider:       account.Platform,
+				Model:          upstreamModel,
+				Operation:      openAIOperationName(reqStream),
+				TotalLatencyMS: int(time.Since(upstreamStart).Milliseconds()),
+			})...)
+			providerSpan.End()
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
@@ -3005,6 +3021,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					return nil, decodeErr
 				}
 				if trimOpenAIEncryptedReasoningItems(decoded) {
+					forwardSpan.AddEvent("sub2api.retry")
 					body, err = marshalOpenAIUpstreamJSON(decoded)
 					if err != nil {
 						return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
@@ -3016,6 +3033,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip non-WSv2 invalid_encrypted_content retry because encrypted reasoning items are missing (account: %s)", account.Name)
 			}
 			if s.shouldFailoverOpenAIUpstreamResponse(resp.StatusCode, upstreamMsg, respBody) {
+				forwardSpan.AddEvent("sub2api.fallback")
 				upstreamDetail := ""
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 					maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -3060,6 +3078,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if reqStream {
 			streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, upstreamModel)
 			if err != nil {
+				providerSpan.RecordError(err)
+				providerSpan.End()
 				return nil, err
 			}
 			usage = streamResult.usage
@@ -3070,6 +3090,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		} else {
 			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
 			if err != nil {
+				providerSpan.RecordError(err)
+				providerSpan.End()
 				return nil, err
 			}
 			usage = nonStreamResult.usage
@@ -3089,6 +3111,20 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if usage == nil {
 			usage = &OpenAIUsage{}
 		}
+		firstTokenLatencyMS := 0
+		if firstTokenMs != nil {
+			firstTokenLatencyMS = *firstTokenMs
+		}
+		providerSpan.SetAttributes(observability.ProviderAttributes(observability.ProviderCallAttributes{
+			Provider:            account.Platform,
+			Model:               upstreamModel,
+			Operation:           openAIOperationName(reqStream),
+			InputTokens:         usage.InputTokens,
+			OutputTokens:        usage.OutputTokens,
+			FirstTokenLatencyMS: firstTokenLatencyMS,
+			TotalLatencyMS:      int(time.Since(upstreamStart).Milliseconds()),
+		})...)
+		providerSpan.End()
 
 		forwardResult := &OpenAIForwardResult{
 			RequestID:       resp.Header.Get("x-request-id"),
@@ -3110,6 +3146,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			forwardResult.ImageOutputSizes = imageOutputSizes
 			forwardResult.BillingModel = imageBillingModel
 		}
+		forwardSpan.AddEvent("sub2api.usage.record")
 		return forwardResult, nil
 	}
 }
@@ -4533,6 +4570,7 @@ type openaiNonStreamingResult struct {
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string) (*openaiStreamingResult, error) {
+	observability.AddStreamStart(ctx)
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
@@ -4669,6 +4707,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: missing terminal event")
 		}
 		if sawFailedEvent {
+			observability.AddStreamUpstreamError(ctx, failedMessage)
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 		}
 		if !clientDisconnected {
@@ -4680,6 +4719,11 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 				clientOutputStarted = true
 				lastDownstreamWriteAt = time.Now()
 			}
+		}
+		if clientDisconnected {
+			observability.AddStreamClientDisconnect(ctx)
+		} else {
+			observability.AddStreamEnd(ctx)
 		}
 		return resultWithUsage(), nil
 	}
@@ -4697,6 +4741,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
 		// /v1/responses 的 SSE 事件必须符合 OpenAI 协议；这里不注入自定义 error event，避免下游 SDK 解析失败。
 		if errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded) {
+			observability.AddStreamClientDisconnect(ctx)
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", scanErr), true
 		}
 		if errors.Is(scanErr, bufio.ErrTooLong) {
@@ -4713,8 +4758,10 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 		}
 		// 客户端已断开时，上游出错仅影响体验，不影响计费；返回已收集 usage
 		if clientDisconnected {
+			observability.AddStreamClientDisconnect(ctx)
 			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr), true
 		}
+		observability.AddStreamUpstreamError(ctx, scanErr.Error())
 		sendErrorEvent("stream_read_error")
 		return resultWithUsage(), fmt.Errorf("stream read error: %w", scanErr), true
 	}
@@ -4802,6 +4849,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 			if firstTokenMs == nil && startsClientOutput {
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
+				observability.AddStreamFirstToken(ctx)
 			}
 			s.parseSSEUsageBytes(dataBytes, usage)
 			return
@@ -4925,6 +4973,13 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 		}
 	}
 
+}
+
+func openAIOperationName(stream bool) string {
+	if stream {
+		return "stream"
+	}
+	return "request"
 }
 
 // extractOpenAISSEDataLine 低开销提取 SSE `data:` 行内容。
