@@ -23,9 +23,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/observability"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // Transport 连接池默认配置
@@ -58,6 +60,9 @@ var sharedClients sync.Map
 
 // 允许测试替换校验函数，生产默认指向真实实现。
 var validateResolvedIP = urlvalidator.ValidateResolvedIP
+var newBaseRoundTripper = func(transport *http.Transport, _ Options) http.RoundTripper {
+	return transport
+}
 
 // GetClient 返回共享的 HTTP 客户端实例
 // 性能优化：相同配置复用同一客户端，避免重复创建 Transport
@@ -88,10 +93,11 @@ func buildClient(opts Options) (*http.Client, error) {
 		return nil, err
 	}
 
-	var rt http.RoundTripper = transport
+	var rt http.RoundTripper = newBaseRoundTripper(transport, opts)
 	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts {
-		rt = newValidatedTransport(transport)
+		rt = newValidatedTransport(rt)
 	}
+	rt = otelhttp.NewTransport(rt, otelhttp.WithPropagators(observability.NoopTextMapPropagator{}))
 	return &http.Client{
 		Transport: rt,
 		Timeout:   opts.Timeout,
