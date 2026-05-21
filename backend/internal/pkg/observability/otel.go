@@ -10,7 +10,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -38,9 +38,9 @@ func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) 
 		resource.Default(),
 		resource.NewWithAttributes(
 			semconv.SchemaURL,
-			semconv.ServiceName(cfg.ServiceName),
-			semconv.ServiceNamespace(cfg.ServiceNamespace),
-			semconv.DeploymentEnvironment(cfg.Environment),
+			semconv.ServiceNameKey.String(cfg.ServiceName),
+			semconv.ServiceNamespaceKey.String(cfg.ServiceNamespace),
+			semconv.DeploymentEnvironmentName(cfg.Environment),
 		),
 	)
 	if err != nil {
