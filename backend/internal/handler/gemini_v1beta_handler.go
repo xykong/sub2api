@@ -99,6 +99,11 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 		return
 	}
 
+	if strings.HasSuffix(modelName, ":cachedContents") {
+		c.JSON(http.StatusOK, gin.H{"cachedContents": []any{}})
+		return
+	}
+
 	// 强制 antigravity 模式：返回 antigravity 模型信息
 	if forcePlatform == service.PlatformAntigravity {
 		c.JSON(http.StatusOK, antigravity.FallbackGeminiModel(modelName))
@@ -129,6 +134,15 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 		return
 	}
 	writeUpstreamResponse(c, res)
+}
+
+// GeminiCachedContents handles GET/POST /v1beta/cachedContents and
+// GET /v1beta/models/{model}:cachedContents.
+// The Gemini SDK sends these requests when messages contain cache_control fields.
+// This endpoint is not proxied upstream; we return an empty list so the SDK
+// falls through to a normal generateContent request.
+func (h *GatewayHandler) GeminiCachedContents(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"cachedContents": []any{}})
 }
 
 // GeminiV1BetaModels proxies Gemini native REST endpoints like:

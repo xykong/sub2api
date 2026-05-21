@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1273,23 +1275,24 @@ func extractTextFromSSEResponse(respBody []byte) string {
 	return strings.Join(texts, "")
 }
 
-// injectIdentityPatchToGeminiRequest 为 Gemini 格式请求注入身份提示词
-// 如果请求中已包含 "You are Antigravity" 则不重复注入
+// injectIdentityPatchToGeminiRequest 为 Gemini 格式请求注入身份提示词。
+// Antigravity upstream protobuf 不稳定支持 systemInstruction 字段（oneof 约束），
+// 因此始终将 identity + 用户 systemInstruction 合并到 contents 的第一条消息中。
 func injectIdentityPatchToGeminiRequest(body []byte) ([]byte, error) {
 	var request map[string]any
 	if err := json.Unmarshal(body, &request); err != nil {
 		return nil, fmt.Errorf("解析 Gemini 请求失败: %w", err)
 	}
 
-	// 检查现有 systemInstruction 是否已包含身份提示词
+	alreadyHasIdentity := false
 	if sysInst, ok := request["systemInstruction"].(map[string]any); ok {
 		if parts, ok := sysInst["parts"].([]any); ok {
 			for _, part := range parts {
 				if partMap, ok := part.(map[string]any); ok {
 					if text, ok := partMap["text"].(string); ok {
 						if strings.Contains(text, "You are Antigravity") {
-							// 已包含身份提示词，直接返回原始请求
-							return body, nil
+							alreadyHasIdentity = true
+							break
 						}
 					}
 				}
@@ -1297,27 +1300,188 @@ func injectIdentityPatchToGeminiRequest(body []byte) ([]byte, error) {
 		}
 	}
 
-	// 获取默认身份提示词
 	identityPatch := antigravity.GetDefaultIdentityPatch()
 
-	// 构建新的 systemInstruction
-	newPart := map[string]any{"text": identityPatch}
-
-	if existing, ok := request["systemInstruction"].(map[string]any); ok {
-		// 已有 systemInstruction，在开头插入身份提示词
-		if parts, ok := existing["parts"].([]any); ok {
-			existing["parts"] = append([]any{newPart}, parts...)
-		} else {
-			existing["parts"] = []any{newPart}
+	var sysParts []any
+	if !alreadyHasIdentity {
+		sysParts = append(sysParts, map[string]any{"text": identityPatch})
+	}
+	if sysInst, ok := request["systemInstruction"].(map[string]any); ok {
+		if parts, ok := sysInst["parts"].([]any); ok {
+			sysParts = append(sysParts, parts...)
 		}
-	} else {
-		// 没有 systemInstruction，创建新的
-		request["systemInstruction"] = map[string]any{
-			"parts": []any{newPart},
+	}
+	delete(request, "systemInstruction")
+
+	if len(sysParts) > 0 {
+		sysContent := map[string]any{"role": "user", "parts": sysParts}
+		contents, _ := request["contents"].([]any)
+		request["contents"] = append([]any{sysContent}, contents...)
+	}
+
+	return json.Marshal(request)
+}
+
+// injectFunctionCallIDsForClaude 为 Gemini 格式的 Claude 请求补齐 functionCall/functionResponse ID。
+// Antigravity 上游内部会将 Gemini 格式转换为 Claude API，Claude tool_use/tool_result 需要稳定 ID。
+// 注意：LiteLLM 可能使用 snake_case (function_call/function_response) 或 camelCase (functionCall/functionResponse)
+func injectFunctionCallIDsForClaude(body []byte) ([]byte, error) {
+	var request map[string]any
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil, fmt.Errorf("解析 Gemini 请求失败: %w", err)
+	}
+
+	contents, ok := request["contents"].([]any)
+	if !ok {
+		return json.Marshal(request)
+	}
+
+	nameToIDs := make(map[string][]string)
+	for contentIndex, content := range contents {
+		contentMap, ok := content.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		parts, ok := contentMap["parts"].([]any)
+		if !ok {
+			continue
+		}
+
+		for partIndex, part := range parts {
+			partMap, ok := part.(map[string]any)
+			if !ok {
+				continue
+			}
+
+			// 支持 camelCase (functionCall) 和 snake_case (function_call)
+			functionCall := getMapField(partMap, "functionCall", "function_call")
+			if functionCall != nil {
+				name, _ := functionCall["name"].(string)
+				if name == "" {
+					continue
+				}
+
+				id, _ := functionCall["id"].(string)
+				if id == "" {
+					id = deterministicClaudeToolID(contentIndex, partIndex, name)
+					functionCall["id"] = id
+				}
+				nameToIDs[name] = append(nameToIDs[name], id)
+			}
+
+			// 支持 camelCase (functionResponse) 和 snake_case (function_response)
+			functionResponse := getMapField(partMap, "functionResponse", "function_response")
+			if functionResponse != nil {
+				name, _ := functionResponse["name"].(string)
+				if name == "" {
+					continue
+				}
+
+				if id, _ := functionResponse["id"].(string); id != "" {
+					continue
+				}
+
+				ids := nameToIDs[name]
+				if len(ids) == 0 {
+					logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Function response without matching function call ID for name %s", name)
+					continue
+				}
+
+				functionResponse["id"] = ids[0]
+				nameToIDs[name] = ids[1:]
+
+				// Normalize functionResponse.response to {"content": "<string>"}.
+				// Antigravity converts Gemini functionResponse to Claude tool_result
+				// internally. When response is a complex dict (not {"content": string}),
+				// Antigravity misroutes the value into a text Part, causing Claude API
+				// to reject it with "text.text: Field required".
+				// Serializing the whole response as a JSON string in the "content" key
+				// produces a plain tool_result text block that Claude accepts cleanly.
+				if resp, ok := functionResponse["response"].(map[string]any); ok {
+					if _, isSimple := resp["content"].(string); !isSimple {
+						if serialized, err := json.Marshal(resp); err == nil {
+							functionResponse["response"] = map[string]any{"content": string(serialized)}
+						}
+					}
+				}
+			}
 		}
 	}
 
 	return json.Marshal(request)
+}
+
+// sanitizeGeminiPartTexts walks every Part in contents and systemInstruction and
+// ensures that the "text" field is a plain string. LiteLLM occasionally emits
+// {"text": {"type":"text","text":"..."}} (object instead of string) which causes
+// Antigravity to reject the request with "text.text: Field required".
+// When the value is a map with a "text" key, we unwrap it; otherwise we JSON-serialize it.
+func sanitizeGeminiPartTexts(body []byte) ([]byte, error) {
+	var request map[string]any
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil, err
+	}
+
+	fixParts := func(parts []any) {
+		for _, part := range parts {
+			partMap, ok := part.(map[string]any)
+			if !ok {
+				continue
+			}
+			rawText, exists := partMap["text"]
+			if !exists {
+				continue
+			}
+			if _, isStr := rawText.(string); isStr {
+				continue
+			}
+			switch v := rawText.(type) {
+			case map[string]any:
+				if inner, ok := v["text"].(string); ok {
+					partMap["text"] = inner
+				} else if b, err := json.Marshal(v); err == nil {
+					partMap["text"] = string(b)
+				}
+			default:
+				if b, err := json.Marshal(v); err == nil {
+					partMap["text"] = string(b)
+				}
+			}
+		}
+	}
+
+	if contents, ok := request["contents"].([]any); ok {
+		for _, c := range contents {
+			if cm, ok := c.(map[string]any); ok {
+				if parts, ok := cm["parts"].([]any); ok {
+					fixParts(parts)
+				}
+			}
+		}
+	}
+	if si, ok := request["systemInstruction"].(map[string]any); ok {
+		if parts, ok := si["parts"].([]any); ok {
+			fixParts(parts)
+		}
+	}
+
+	return json.Marshal(request)
+}
+
+// getMapField 从 map 中获取指定 key 的 map[string]any 值，支持多个候选 key
+func getMapField(m map[string]any, keys ...string) map[string]any {
+	for _, key := range keys {
+		if v, ok := m[key].(map[string]any); ok {
+			return v
+		}
+	}
+	return nil
+}
+
+func deterministicClaudeToolID(contentIndex, partIndex int, functionCallName string) string {
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%d:%d:%s", contentIndex, partIndex, functionCallName)))
+	return "toolu_" + hex.EncodeToString(hash[:])[:24]
 }
 
 // wrapV1InternalRequest 包装请求为 v1internal 格式
@@ -2184,6 +2348,23 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	injectedBody, err := injectIdentityPatchToGeminiRequest(body)
 	if err != nil {
 		return nil, s.writeGoogleError(c, http.StatusBadRequest, "Invalid request body")
+	}
+
+	// 对 Claude 模型注入 functionCall/functionResponse ID
+	// Antigravity 上游内部将 Gemini 格式转为 Claude API 时需要 tool_use.id 字段
+	if strings.HasPrefix(mappedModel, "claude-") || strings.HasPrefix(originalModel, "claude-") {
+		if idInjectedBody, idErr := injectFunctionCallIDsForClaude(injectedBody); idErr == nil {
+			injectedBody = idInjectedBody
+		} else {
+			logger.LegacyPrintf("service.antigravity_gateway", "[Antigravity] Failed to inject function call IDs for Claude model: %v", idErr)
+		}
+	}
+
+	// Flatten any Part.text that is a JSON object back to a string.
+	// LiteLLM can occasionally emit {"text": {"type":"text","text":"..."}} for text Parts.
+	// Antigravity rejects such payloads with "messages.N.content.0.text.text: Field required".
+	if sanitized, sanitizeErr := sanitizeGeminiPartTexts(injectedBody); sanitizeErr == nil {
+		injectedBody = sanitized
 	}
 
 	// 清理 Schema
@@ -3308,8 +3489,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	var firstTokenMs *int
 	var last map[string]any
 	var lastWithParts map[string]any
-	var collectedImageParts []map[string]any // 收集所有包含图片的 parts
-	var collectedTextParts []string          // 收集所有文本片段
+	var collectedParts []map[string]any
 
 	type scanEvent struct {
 		line string
@@ -3424,19 +3604,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 				}
 			}
 
-			// 保留最后一个有 parts 的响应
 			if parts := extractGeminiParts(parsed); len(parts) > 0 {
 				lastWithParts = parsed
-				// 收集包含图片和文本的 parts
-				for _, part := range parts {
-					if inlineData, ok := part["inlineData"].(map[string]any); ok {
-						collectedImageParts = append(collectedImageParts, part)
-						_ = inlineData // 避免 unused 警告
-					}
-					if text, ok := part["text"].(string); ok && text != "" {
-						collectedTextParts = append(collectedTextParts, text)
-					}
-				}
+				collectedParts = append(collectedParts, parts...)
 			}
 
 		case <-intervalCh:
@@ -3463,14 +3633,8 @@ returnResponse:
 		}
 	}
 
-	// 如果收集到了图片 parts，需要合并到最终响应中
-	if len(collectedImageParts) > 0 {
-		finalResponse = mergeImagePartsToResponse(finalResponse, collectedImageParts)
-	}
-
-	// 如果收集到了文本，需要合并到最终响应中
-	if len(collectedTextParts) > 0 {
-		finalResponse = mergeTextPartsToResponse(finalResponse, collectedTextParts)
+	if len(collectedParts) > 0 {
+		finalResponse = mergeCollectedPartsToResponse(finalResponse, collectedParts)
 	}
 
 	respBody, err := json.Marshal(finalResponse)
