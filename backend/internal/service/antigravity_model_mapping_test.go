@@ -130,6 +130,12 @@ func TestAntigravityGatewayService_GetMappedModel(t *testing.T) {
 			accountMapping: nil,
 			expected:       "gemini-3-flash",
 		},
+		{
+			name:           "默认映射 - gemini-3.5-flash → gemini-3-flash",
+			requestedModel: "gemini-3.5-flash",
+			accountMapping: nil,
+			expected:       "gemini-3-flash",
+		},
 
 		// 4. 未在默认映射中的模型返回空字符串（不支持）
 		{
@@ -280,6 +286,18 @@ func TestMapAntigravityModel_WildcardTargetEqualsRequest(t *testing.T) {
 			modelMapping:   map[string]any{"claude-*": "claude-sonnet-4-5", "gemini-*": "gemini-2.5-flash"},
 			requestedModel: "gemini-2.5-flash",
 			expected:       "gemini-2.5-flash",
+		},
+		{
+			name:           "explicit antigravity mapping still supports gemini 3.5 flash default alias",
+			modelMapping:   map[string]any{"gemini-2.5-flash": "gemini-2.5-flash"},
+			requestedModel: "gemini-3.5-flash",
+			expected:       "gemini-3-flash",
+		},
+		{
+			name:           "explicit antigravity mapping can override gemini 3.5 flash alias",
+			modelMapping:   map[string]any{"gemini-3.5-flash": "gemini-3.5-flash"},
+			requestedModel: "gemini-3.5-flash",
+			expected:       "gemini-3.5-flash",
 		},
 		{
 			name:           "customtools alias falls back to normalized preview mapping",

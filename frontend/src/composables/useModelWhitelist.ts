@@ -66,6 +66,7 @@ const antigravityModels = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash-thinking',
   'gemini-2.5-pro',
+  'gemini-3.5-flash',
   // Gemini 3 系列
   'gemini-3-flash',
   'gemini-3-pro-high',

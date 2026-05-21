@@ -512,10 +512,11 @@ func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]stri
 	}
 	if len(result) > 0 {
 		if a.Platform == domain.PlatformAntigravity {
-			ensureAntigravityDefaultPassthroughs(result, []string{
-				"gemini-3-flash",
-				"gemini-3.1-pro-high",
-				"gemini-3.1-pro-low",
+			ensureAntigravityDefaultMappings(result, map[string]string{
+				"gemini-3.5-flash": "gemini-3-flash",
+				"gemini-3-flash":     "gemini-3-flash",
+				"gemini-3.1-pro-high": "gemini-3.1-pro-high",
+				"gemini-3.1-pro-low":  "gemini-3.1-pro-low",
 			})
 		}
 		return result
@@ -559,24 +560,21 @@ func modelMappingSignature(rawMapping map[string]any) uint64 {
 	return h.Sum64()
 }
 
-func ensureAntigravityDefaultPassthrough(mapping map[string]string, model string) {
-	if mapping == nil || model == "" {
+func ensureAntigravityDefaultMappings(mapping map[string]string, defaults map[string]string) {
+	if mapping == nil || len(defaults) == 0 {
 		return
 	}
-	if _, exists := mapping[model]; exists {
-		return
-	}
-	for pattern := range mapping {
-		if matchWildcard(pattern, model) {
-			return
+	for model, upstream := range defaults {
+		if model == "" || upstream == "" {
+			continue
 		}
-	}
-	mapping[model] = model
-}
-
-func ensureAntigravityDefaultPassthroughs(mapping map[string]string, models []string) {
-	for _, model := range models {
-		ensureAntigravityDefaultPassthrough(mapping, model)
+		if _, exists := mapping[model]; exists {
+			continue
+		}
+		if mappingSupportsRequestedModel(mapping, model) {
+			continue
+		}
+		mapping[model] = upstream
 	}
 }
 
