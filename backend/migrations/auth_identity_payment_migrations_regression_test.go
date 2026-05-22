@@ -155,3 +155,31 @@ func TestMigration135AllowsGitHubAndGoogleAuthProviders(t *testing.T) {
 	require.Contains(t, sql, "'github'")
 	require.Contains(t, sql, "'google'")
 }
+
+func TestMigration136EnablesAnimalSSOOIDCSettings(t *testing.T) {
+	content, err := FS.ReadFile("136_enable_animal_sso_oidc.sql")
+	require.NoError(t, err)
+
+	sql := string(content)
+	require.Contains(t, sql, "('oidc_connect_enabled', 'true', NOW())")
+	require.Contains(t, sql, "('oidc_connect_provider_name', 'Animal SSO', NOW())")
+	require.Contains(t, sql, "('oidc_connect_client_id', 'sub2api', NOW())")
+	require.Contains(t, sql, "('oidc_connect_issuer_url', 'https://auth.kxxxl.com/application/o/sub2api/', NOW())")
+	require.Contains(t, sql, "('oidc_connect_redirect_url', 'https://sub2api.kxxxl.com/api/v1/auth/oauth/oidc/callback', NOW())")
+	require.Contains(t, sql, "('oidc_connect_scopes', 'openid email profile', NOW())")
+	require.Contains(t, sql, "('oidc_connect_token_auth_method', 'client_secret_post', NOW())")
+	require.Contains(t, sql, "('oidc_connect_use_pkce', 'false', NOW())")
+	require.Contains(t, sql, "('oidc_connect_validate_id_token', 'true', NOW())")
+	require.Contains(t, sql, "ON CONFLICT (key) DO UPDATE")
+	require.NotContains(t, sql, "oidc_connect_client_secret")
+}
+
+func TestMigration137EnablesAnimalSSOOIDCAutoLink(t *testing.T) {
+	content, err := FS.ReadFile("137_enable_animal_sso_oidc_auto_link.sql")
+	require.NoError(t, err)
+
+	sql := string(content)
+	require.Contains(t, sql, "('oidc_connect_auto_link_verified_email', 'true', NOW())")
+	require.Contains(t, sql, "ON CONFLICT (key) DO UPDATE")
+	require.NotContains(t, sql, "oidc_connect_client_secret")
+}
