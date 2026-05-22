@@ -1758,6 +1758,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyOIDCConnectAllowedSigningAlgs] = settings.OIDCConnectAllowedSigningAlgs
 	updates[SettingKeyOIDCConnectClockSkewSeconds] = strconv.Itoa(settings.OIDCConnectClockSkewSeconds)
 	updates[SettingKeyOIDCConnectRequireEmailVerified] = strconv.FormatBool(settings.OIDCConnectRequireEmailVerified)
+	updates[SettingKeyOIDCConnectAutoLinkVerifiedEmail] = strconv.FormatBool(settings.OIDCConnectAutoLinkVerifiedEmail)
 	updates[SettingKeyOIDCConnectUserInfoEmailPath] = settings.OIDCConnectUserInfoEmailPath
 	updates[SettingKeyOIDCConnectUserInfoIDPath] = settings.OIDCConnectUserInfoIDPath
 	updates[SettingKeyOIDCConnectUserInfoUsernamePath] = settings.OIDCConnectUserInfoUsernamePath
@@ -2741,6 +2742,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOIDCConnectAllowedSigningAlgs:             "RS256,ES256,PS256",
 		SettingKeyOIDCConnectClockSkewSeconds:               "120",
 		SettingKeyOIDCConnectRequireEmailVerified:           "false",
+		SettingKeyOIDCConnectAutoLinkVerifiedEmail:          "false",
 		SettingKeyOIDCConnectUserInfoEmailPath:              "",
 		SettingKeyOIDCConnectUserInfoIDPath:                 "",
 		SettingKeyOIDCConnectUserInfoUsernamePath:           "",
@@ -3218,6 +3220,11 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		result.OIDCConnectRequireEmailVerified = raw == "true"
 	} else {
 		result.OIDCConnectRequireEmailVerified = oidcBase.RequireEmailVerified
+	}
+	if raw, ok := settings[SettingKeyOIDCConnectAutoLinkVerifiedEmail]; ok {
+		result.OIDCConnectAutoLinkVerifiedEmail = raw == "true"
+	} else {
+		result.OIDCConnectAutoLinkVerifiedEmail = oidcBase.AutoLinkVerifiedEmail
 	}
 	if v, ok := settings[SettingKeyOIDCConnectUserInfoEmailPath]; ok {
 		result.OIDCConnectUserInfoEmailPath = strings.TrimSpace(v)
@@ -4141,6 +4148,7 @@ func (s *SettingService) GetOIDCConnectOAuthConfig(ctx context.Context) (config.
 		SettingKeyOIDCConnectAllowedSigningAlgs,
 		SettingKeyOIDCConnectClockSkewSeconds,
 		SettingKeyOIDCConnectRequireEmailVerified,
+		SettingKeyOIDCConnectAutoLinkVerifiedEmail,
 		SettingKeyOIDCConnectUserInfoEmailPath,
 		SettingKeyOIDCConnectUserInfoIDPath,
 		SettingKeyOIDCConnectUserInfoUsernamePath,
@@ -4212,6 +4220,9 @@ func (s *SettingService) GetOIDCConnectOAuthConfig(ctx context.Context) (config.
 	}
 	if raw, ok := settings[SettingKeyOIDCConnectRequireEmailVerified]; ok {
 		effective.RequireEmailVerified = raw == "true"
+	}
+	if raw, ok := settings[SettingKeyOIDCConnectAutoLinkVerifiedEmail]; ok {
+		effective.AutoLinkVerifiedEmail = raw == "true"
 	}
 	if v, ok := settings[SettingKeyOIDCConnectUserInfoEmailPath]; ok {
 		effective.UserInfoEmailPath = strings.TrimSpace(v)

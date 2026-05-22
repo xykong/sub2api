@@ -97,10 +97,10 @@ type Config struct {
 }
 
 type RealUserResolverConfig struct {
-	Enabled             bool                        `mapstructure:"enabled"`
-	EmailDomain         string                      `mapstructure:"email_domain"`
-	DefaultConcurrency  int                         `mapstructure:"default_concurrency"`
-	SubscriptionGroupID int64                       `mapstructure:"subscription_group_id"`
+	Enabled             bool                         `mapstructure:"enabled"`
+	EmailDomain         string                       `mapstructure:"email_domain"`
+	DefaultConcurrency  int                          `mapstructure:"default_concurrency"`
+	SubscriptionGroupID int64                        `mapstructure:"subscription_group_id"`
 	Authentik           RealUserResolverAuthentikCfg `mapstructure:"authentik"`
 }
 
@@ -253,6 +253,7 @@ type OIDCConnectConfig struct {
 	AllowedSigningAlgs      string `mapstructure:"allowed_signing_algs"`   // 默认 "RS256,ES256,PS256"
 	ClockSkewSeconds        int    `mapstructure:"clock_skew_seconds"`     // 默认 120
 	RequireEmailVerified    bool   `mapstructure:"require_email_verified"` // 默认 false
+	AutoLinkVerifiedEmail   bool   `mapstructure:"auto_link_verified_email"`
 
 	// 可选：用于从 userinfo JSON 中提取字段的 gjson 路径。
 	// 为空时，服务端会尝试一组常见字段名。

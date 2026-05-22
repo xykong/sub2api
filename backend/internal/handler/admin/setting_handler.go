@@ -198,6 +198,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		OIDCConnectAllowedSigningAlgs:          settings.OIDCConnectAllowedSigningAlgs,
 		OIDCConnectClockSkewSeconds:            settings.OIDCConnectClockSkewSeconds,
 		OIDCConnectRequireEmailVerified:        settings.OIDCConnectRequireEmailVerified,
+		OIDCConnectAutoLinkVerifiedEmail:       settings.OIDCConnectAutoLinkVerifiedEmail,
 		OIDCConnectUserInfoEmailPath:           settings.OIDCConnectUserInfoEmailPath,
 		OIDCConnectUserInfoIDPath:              settings.OIDCConnectUserInfoIDPath,
 		OIDCConnectUserInfoUsernamePath:        settings.OIDCConnectUserInfoUsernamePath,
@@ -457,28 +458,29 @@ type UpdateSettingsRequest struct {
 	WeChatConnectFrontendRedirectURL string `json:"wechat_connect_frontend_redirect_url"`
 
 	// Generic OIDC OAuth 登录
-	OIDCConnectEnabled              bool   `json:"oidc_connect_enabled"`
-	OIDCConnectProviderName         string `json:"oidc_connect_provider_name"`
-	OIDCConnectClientID             string `json:"oidc_connect_client_id"`
-	OIDCConnectClientSecret         string `json:"oidc_connect_client_secret"`
-	OIDCConnectIssuerURL            string `json:"oidc_connect_issuer_url"`
-	OIDCConnectDiscoveryURL         string `json:"oidc_connect_discovery_url"`
-	OIDCConnectAuthorizeURL         string `json:"oidc_connect_authorize_url"`
-	OIDCConnectTokenURL             string `json:"oidc_connect_token_url"`
-	OIDCConnectUserInfoURL          string `json:"oidc_connect_userinfo_url"`
-	OIDCConnectJWKSURL              string `json:"oidc_connect_jwks_url"`
-	OIDCConnectScopes               string `json:"oidc_connect_scopes"`
-	OIDCConnectRedirectURL          string `json:"oidc_connect_redirect_url"`
-	OIDCConnectFrontendRedirectURL  string `json:"oidc_connect_frontend_redirect_url"`
-	OIDCConnectTokenAuthMethod      string `json:"oidc_connect_token_auth_method"`
-	OIDCConnectUsePKCE              *bool  `json:"oidc_connect_use_pkce"`
-	OIDCConnectValidateIDToken      *bool  `json:"oidc_connect_validate_id_token"`
-	OIDCConnectAllowedSigningAlgs   string `json:"oidc_connect_allowed_signing_algs"`
-	OIDCConnectClockSkewSeconds     int    `json:"oidc_connect_clock_skew_seconds"`
-	OIDCConnectRequireEmailVerified bool   `json:"oidc_connect_require_email_verified"`
-	OIDCConnectUserInfoEmailPath    string `json:"oidc_connect_userinfo_email_path"`
-	OIDCConnectUserInfoIDPath       string `json:"oidc_connect_userinfo_id_path"`
-	OIDCConnectUserInfoUsernamePath string `json:"oidc_connect_userinfo_username_path"`
+	OIDCConnectEnabled               bool   `json:"oidc_connect_enabled"`
+	OIDCConnectProviderName          string `json:"oidc_connect_provider_name"`
+	OIDCConnectClientID              string `json:"oidc_connect_client_id"`
+	OIDCConnectClientSecret          string `json:"oidc_connect_client_secret"`
+	OIDCConnectIssuerURL             string `json:"oidc_connect_issuer_url"`
+	OIDCConnectDiscoveryURL          string `json:"oidc_connect_discovery_url"`
+	OIDCConnectAuthorizeURL          string `json:"oidc_connect_authorize_url"`
+	OIDCConnectTokenURL              string `json:"oidc_connect_token_url"`
+	OIDCConnectUserInfoURL           string `json:"oidc_connect_userinfo_url"`
+	OIDCConnectJWKSURL               string `json:"oidc_connect_jwks_url"`
+	OIDCConnectScopes                string `json:"oidc_connect_scopes"`
+	OIDCConnectRedirectURL           string `json:"oidc_connect_redirect_url"`
+	OIDCConnectFrontendRedirectURL   string `json:"oidc_connect_frontend_redirect_url"`
+	OIDCConnectTokenAuthMethod       string `json:"oidc_connect_token_auth_method"`
+	OIDCConnectUsePKCE               *bool  `json:"oidc_connect_use_pkce"`
+	OIDCConnectValidateIDToken       *bool  `json:"oidc_connect_validate_id_token"`
+	OIDCConnectAllowedSigningAlgs    string `json:"oidc_connect_allowed_signing_algs"`
+	OIDCConnectClockSkewSeconds      int    `json:"oidc_connect_clock_skew_seconds"`
+	OIDCConnectRequireEmailVerified  bool   `json:"oidc_connect_require_email_verified"`
+	OIDCConnectAutoLinkVerifiedEmail bool   `json:"oidc_connect_auto_link_verified_email"`
+	OIDCConnectUserInfoEmailPath     string `json:"oidc_connect_userinfo_email_path"`
+	OIDCConnectUserInfoIDPath        string `json:"oidc_connect_userinfo_id_path"`
+	OIDCConnectUserInfoUsernamePath  string `json:"oidc_connect_userinfo_username_path"`
 
 	GitHubOAuthEnabled             bool   `json:"github_oauth_enabled"`
 	GitHubOAuthClientID            string `json:"github_oauth_client_id"`
@@ -1549,6 +1551,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OIDCConnectAllowedSigningAlgs:          req.OIDCConnectAllowedSigningAlgs,
 		OIDCConnectClockSkewSeconds:            req.OIDCConnectClockSkewSeconds,
 		OIDCConnectRequireEmailVerified:        req.OIDCConnectRequireEmailVerified,
+		OIDCConnectAutoLinkVerifiedEmail:       req.OIDCConnectAutoLinkVerifiedEmail,
 		OIDCConnectUserInfoEmailPath:           req.OIDCConnectUserInfoEmailPath,
 		OIDCConnectUserInfoIDPath:              req.OIDCConnectUserInfoIDPath,
 		OIDCConnectUserInfoUsernamePath:        req.OIDCConnectUserInfoUsernamePath,
@@ -1992,6 +1995,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		OIDCConnectAllowedSigningAlgs:          updatedSettings.OIDCConnectAllowedSigningAlgs,
 		OIDCConnectClockSkewSeconds:            updatedSettings.OIDCConnectClockSkewSeconds,
 		OIDCConnectRequireEmailVerified:        updatedSettings.OIDCConnectRequireEmailVerified,
+		OIDCConnectAutoLinkVerifiedEmail:       updatedSettings.OIDCConnectAutoLinkVerifiedEmail,
 		OIDCConnectUserInfoEmailPath:           updatedSettings.OIDCConnectUserInfoEmailPath,
 		OIDCConnectUserInfoIDPath:              updatedSettings.OIDCConnectUserInfoIDPath,
 		OIDCConnectUserInfoUsernamePath:        updatedSettings.OIDCConnectUserInfoUsernamePath,
@@ -2381,6 +2385,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.OIDCConnectRequireEmailVerified != after.OIDCConnectRequireEmailVerified {
 		changed = append(changed, "oidc_connect_require_email_verified")
+	}
+	if before.OIDCConnectAutoLinkVerifiedEmail != after.OIDCConnectAutoLinkVerifiedEmail {
+		changed = append(changed, "oidc_connect_auto_link_verified_email")
 	}
 	if before.OIDCConnectUserInfoEmailPath != after.OIDCConnectUserInfoEmailPath {
 		changed = append(changed, "oidc_connect_userinfo_email_path")
