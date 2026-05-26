@@ -727,11 +727,6 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 		return ""
 	}
 
-	// 0. 最高优先级：上游网关透传的 X-Real-User-Id（如 animal-gateway）
-	if parsed.SessionContext != nil && parsed.SessionContext.RealUserID != "" {
-		return "real-user:" + parsed.SessionContext.RealUserID
-	}
-
 	// 1. 从 metadata.user_id 提取 session_xxx
 	if parsed.MetadataUserID != "" {
 		uid := ParseMetadataUserID(parsed.MetadataUserID)
@@ -761,7 +756,23 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 		return hash
 	}
 
-	// 3. 最后 fallback: 使用 session上下文 + system + 所有消息的完整摘要串
+	// 3. Authenticated proxy identity: LiteLLM/sub2api callers can provide a
+	// stable real-user header even when OpenAI-compatible Claude request bodies
+	// do not carry metadata.user_id. Use it before content fallback so growing
+	// conversation history keeps the same sticky binding for the same user.
+	if parsed.SessionContext != nil {
+		realUserID := strings.TrimSpace(parsed.SessionContext.RealUserID)
+		if realUserID != "" {
+			hash := s.hashContent("real_user:" + realUserID)
+			slog.Info("sticky.hash_source",
+				"source", "real_user_id",
+				"hash", hash,
+			)
+			return hash
+		}
+	}
+
+	// 4. 最后 fallback: 使用 session上下文 + system + 所有消息的完整摘要串
 	var combined strings.Builder
 	// 混入请求上下文区分因子，避免不同用户相同消息产生相同 hash
 	if parsed.SessionContext != nil {

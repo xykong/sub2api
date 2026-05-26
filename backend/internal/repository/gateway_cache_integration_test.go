@@ -41,6 +41,51 @@ func (s *GatewayCacheSuite) TestSetAndGetSessionAccountID() {
 	require.Equal(s.T(), accountID, sid, "session id mismatch")
 }
 
+func (s *GatewayCacheSuite) TestRealUserSessionHashReusesStickyAccountAcrossGrowingClaudeContext() {
+	svc := &service.GatewayService{}
+	sessionContext := &service.SessionContext{
+		ClientIP:   "10.0.0.10",
+		UserAgent:  "litellm-proxy",
+		APIKeyID:   42,
+		RealUserID: "xiangyi.kong@happyelements.com",
+	}
+	parse := func(body string) *service.ParsedRequest {
+		parsed, err := service.ParseGatewayRequest([]byte(body), "chat_completions")
+		require.NoError(s.T(), err)
+		parsed.SessionContext = sessionContext
+		return parsed
+	}
+
+	round1 := parse(`{
+		"model":"claude-opus-4-6",
+		"messages":[{"role":"user","content":"review this repository"}]
+	}`)
+	round2 := parse(`{
+		"model":"claude-opus-4-6",
+		"messages":[
+			{"role":"user","content":"review this repository"},
+			{"role":"assistant","content":"I found the gateway handlers."},
+			{"role":"user","content":"continue with a focused fix"}
+		]
+	}`)
+
+	sessionHash1 := svc.GenerateSessionHash(round1)
+	sessionHash2 := svc.GenerateSessionHash(round2)
+	require.NotEmpty(s.T(), sessionHash1)
+	require.Equal(s.T(), sessionHash1, sessionHash2, "same real user should keep one sticky identity as Claude context grows")
+
+	groupID := int64(7)
+	accountID := int64(1234)
+	_, err := s.cache.GetSessionAccountID(s.ctx, groupID, sessionHash2)
+	require.True(s.T(), errors.Is(err, redis.Nil), "sticky binding should start empty in real Redis")
+
+	require.NoError(s.T(), s.cache.SetSessionAccountID(s.ctx, groupID, sessionHash1, accountID, 1*time.Minute))
+
+	stickyAccountID, err := s.cache.GetSessionAccountID(s.ctx, groupID, sessionHash2)
+	require.NoError(s.T(), err)
+	require.Equal(s.T(), accountID, stickyAccountID, "growing context should reuse the account bound by the first request")
+}
+
 func (s *GatewayCacheSuite) TestSessionAccountID_TTL() {
 	sessionID := "s2"
 	accountID := int64(100)

@@ -206,6 +206,120 @@ func TestGenerateSessionHash_ContinuousConversation_HashChangesWithMessages(t *t
 	require.NotEqual(t, h1, h3, "round 1 and round 3 should differ")
 }
 
+func TestGenerateSessionHash_RealUserIDStabilizesContinuousConversation(t *testing.T) {
+	svc := &GatewayService{}
+
+	ctx := &SessionContext{ClientIP: "10.0.0.10", UserAgent: "litellm-proxy", APIKeyID: 42, RealUserID: "xiangyi.kong@happyelements.com"}
+
+	round1 := &ParsedRequest{
+		System:    "You are a helpful coding assistant.",
+		HasSystem: true,
+		Messages: []any{
+			map[string]any{"role": "user", "content": "review this repository"},
+		},
+		SessionContext: ctx,
+	}
+	round2 := &ParsedRequest{
+		System:    "You are a helpful coding assistant.",
+		HasSystem: true,
+		Messages: []any{
+			map[string]any{"role": "user", "content": "review this repository"},
+			map[string]any{"role": "assistant", "content": "I found the gateway handlers."},
+			map[string]any{"role": "user", "content": "continue with a focused fix"},
+		},
+		SessionContext: ctx,
+	}
+
+	h1 := svc.GenerateSessionHash(round1)
+	h2 := svc.GenerateSessionHash(round2)
+
+	require.NotEmpty(t, h1)
+	require.Equal(t, h1, h2, "same authenticated real user should keep one sticky identity even as Claude conversation context grows")
+}
+
+func TestGenerateSessionHash_ParsedChatCompletionsRealUserIDStabilizesGrowingContext(t *testing.T) {
+	svc := &GatewayService{}
+
+	parse := func(body string, realUserID string) *ParsedRequest {
+		parsed, err := ParseGatewayRequest([]byte(body), "chat_completions")
+		require.NoError(t, err)
+		parsed.SessionContext = &SessionContext{
+			ClientIP:   "10.0.0.10",
+			UserAgent:  "litellm-proxy",
+			APIKeyID:   42,
+			RealUserID: realUserID,
+		}
+		return parsed
+	}
+
+	round1 := parse(`{
+		"model":"claude-opus-4-6",
+		"messages":[{"role":"user","content":"review this repository"}]
+	}`, "xiangyi.kong@happyelements.com")
+	round2 := parse(`{
+		"model":"claude-opus-4-6",
+		"messages":[
+			{"role":"user","content":"review this repository"},
+			{"role":"assistant","content":"I found the gateway handlers."},
+			{"role":"user","content":"continue with a focused fix"}
+		]
+	}`, "xiangyi.kong@happyelements.com")
+	sameBodyDifferentUser := parse(`{
+		"model":"claude-opus-4-6",
+		"messages":[{"role":"user","content":"review this repository"}]
+	}`, "another.user@happyelements.com")
+
+	h1 := svc.GenerateSessionHash(round1)
+	h2 := svc.GenerateSessionHash(round2)
+	hOtherUser := svc.GenerateSessionHash(sameBodyDifferentUser)
+
+	require.NotEmpty(t, h1)
+	require.Equal(t, h1, h2, "same real user should keep one sticky identity for growing OpenAI-compatible Claude context")
+	require.NotEqual(t, h1, hOtherUser, "different real users must not share one sticky identity even when the prompt is identical")
+}
+
+func TestGenerateSessionHash_MetadataSessionIDOverridesRealUserID(t *testing.T) {
+	svc := &GatewayService{}
+
+	parsed := &ParsedRequest{
+		MetadataUserID: "user_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2_account__session_123e4567-e89b-12d3-a456-426614174000",
+		Messages: []any{
+			map[string]any{"role": "user", "content": "hello"},
+		},
+		SessionContext: &SessionContext{
+			ClientIP:   "10.0.0.10",
+			UserAgent:  "litellm-proxy",
+			APIKeyID:   42,
+			RealUserID: "xiangyi.kong@happyelements.com",
+		},
+	}
+
+	hash := svc.GenerateSessionHash(parsed)
+	require.Equal(t, "123e4567-e89b-12d3-a456-426614174000", hash, "explicit metadata session_id should stay higher priority than authenticated user affinity")
+}
+
+func TestGenerateSessionHash_CacheableContentOverridesRealUserID(t *testing.T) {
+	svc := &GatewayService{}
+
+	parsed := &ParsedRequest{
+		System: []any{
+			map[string]any{"type": "text", "text": "stable prompt cache block", "cache_control": map[string]any{"type": "ephemeral"}},
+		},
+		Messages: []any{
+			map[string]any{"role": "user", "content": "hello"},
+		},
+		SessionContext: &SessionContext{
+			ClientIP:   "10.0.0.10",
+			UserAgent:  "litellm-proxy",
+			APIKeyID:   42,
+			RealUserID: "xiangyi.kong@happyelements.com",
+		},
+	}
+
+	hash := svc.GenerateSessionHash(parsed)
+	require.Equal(t, svc.hashContent("stable prompt cache block"), hash, "explicit cache_control affinity should stay higher priority than authenticated user affinity")
+}
+
 func TestGenerateSessionHash_ContinuousConversation_SameRoundSameHash(t *testing.T) {
 	svc := &GatewayService{}
 	ctx := &SessionContext{ClientIP: "1.2.3.4", UserAgent: "test", APIKeyID: 1}
